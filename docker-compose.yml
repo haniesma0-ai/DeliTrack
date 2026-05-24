@@ -1,0 +1,162 @@
+
+
+# Les réseaux permettent aux conteneurs de communiquer entre eux par leur nom de service
+networks:
+  delitrack-network:
+    driver: bridge
+
+# Les volumes persistent les données même si les conteneurs sont supprimés
+volumes:
+  mongo-auth-data:
+  mongo-client-data:
+  mongo-livraison-data:
+  mongo-notification-data:
+  rabbitmq-data:
+
+services:
+  # ─────────────────────────────────────────────────────────
+  # Infrastructure : Bases de données (une par service)
+  # ─────────────────────────────────────────────────────────
+  mongo-auth:
+    image: mongo:7
+    container_name: mongo-auth
+    volumes:
+      - mongo-auth-data:/data/db
+    networks:
+      - delitrack-network
+    restart: unless-stopped       
+
+  mongo-client:
+    image: mongo:7
+    container_name: mongo-client
+    volumes:
+      - mongo-client-data:/data/db
+    networks:
+      - delitrack-network
+    restart: unless-stopped
+
+  mongo-livraison:
+    image: mongo:7
+    container_name: mongo-livraison
+    volumes:
+      - mongo-livraison-data:/data/db
+    networks:
+      - delitrack-network
+    restart: unless-stopped
+
+  mongo-notification:
+    image: mongo:7
+    container_name: mongo-notification
+    volumes:
+      - mongo-notification-data:/data/db
+    networks:
+      - delitrack-network
+    restart: unless-stopped
+
+  # ─────────────────────────────────────────────────────────
+  # Infrastructure : Message Broker (RabbitMQ)
+  # ─────────────────────────────────────────────────────────
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rabbitmq
+    ports:
+      - "5672:5672"   # Port de communication AMQP
+      - "15672:15672" # Interface Web (http://localhost:15672)
+    environment:
+      RABBITMQ_DEFAULT_USER: admin
+      RABBITMQ_DEFAULT_PASS: admin
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    networks:
+      - delitrack-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─────────────────────────────────────────────────────────
+  # Microservices applicatifs
+  # ─────────────────────────────────────────────────────────
+  auth-service:
+    build:
+      context: ./auth-service
+      dockerfile: Dockerfile
+    container_name: auth-service
+    ports:
+      - "3001:3001"
+    environment:
+      PORT: 3001
+      MONGO_URI: mongodb://mongo-auth:27017/auth_db
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRES_IN: 24h
+      SUPER_ADMIN_EMAIL: ${SUPER_ADMIN_EMAIL}
+      SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD}
+      NODE_ENV: development
+    depends_on:
+      - mongo-auth
+    networks:
+      - delitrack-network
+    restart: unless-stopped
+
+  client-service:
+    build:
+      context: ./client-service
+      dockerfile: Dockerfile
+    container_name: client-service
+    ports:
+      - "3002:3002"
+    environment:
+      PORT: 3002
+      MONGO_URI: mongodb://mongo-client:27017/client_db
+      JWT_SECRET: ${JWT_SECRET}
+      LIVRAISON_SERVICE_URL: http://livraison-service:3003
+    depends_on:
+      - mongo-client
+      - auth-service
+    networks:
+      - delitrack-network
+    restart: unless-stopped
+
+  livraison-service:
+    build:
+      context: ./livraison-service
+      dockerfile: Dockerfile
+    container_name: livraison-service
+    ports:
+      - "3003:3003"
+    environment:
+      PORT: 3003
+      MONGO_URI: mongodb://mongo-livraison:27017/livraison_db
+      JWT_SECRET: ${JWT_SECRET}
+      RABBITMQ_URL: amqp://admin:admin@rabbitmq:5672
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      mongo-livraison:
+        condition: service_started
+    networks:
+      - delitrack-network
+    restart: unless-stopped
+
+  notification-service:
+    build:
+      context: ./notification-service
+      dockerfile: Dockerfile
+    container_name: notification-service
+    ports:
+      - "3004:3004"
+    environment:
+      PORT: 3004
+      MONGO_URI: mongodb://mongo-notification:27017/notification_db
+      JWT_SECRET: ${JWT_SECRET}
+      RABBITMQ_URL: amqp://admin:admin@rabbitmq:5672
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      mongo-notification:
+        condition: service_started
+    networks:
+      - delitrack-network
+    restart: unless-stopped
